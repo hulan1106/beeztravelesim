@@ -154,6 +154,86 @@ async function sendMainMenu(senderId, text) {
   );
 }
 
+// --- "MY DATA ISN'T WORKING" TROUBLESHOOTING ---
+// Customer writes something like "дата ажиллахгүй" / "no internet" → the bot
+// walks them through the usual fixes (eSIM line on, Data Roaming on, ...).
+// Matched as a substring, so longer sentences work too.
+const TROUBLE_TRIGGERS = [
+  "ажиллахгүй", "ажиллахгүй байна", "ажиллахгүй юм",
+  "интернет байхгүй", "интернэт байхгүй", "интернет орохгүй", "интернэт орохгүй",
+  "интернет алга", "интернэт алга", "дата алга", "дата орохгүй", "дата ордоггүй",
+  "холбогдохгүй", "холбогдсонгүй", "сүлжээ байхгүй", "сүлжээ алга", "сүлжээ олдохгүй",
+  "сүлжээ орохгүй", "сүлжээ барихгүй", "дата дууссан гэж", "ажиллаагүй",
+  "not working", "not work", "doesn't work", "doesnt work", "didn't work", "didnt work",
+  "isn't working", "isnt working", "no internet", "no service", "no signal", "no data",
+  "can't connect", "cant connect", "cannot connect", "no connection",
+  "ajillahgui", "ajillahgvi", "ajillahgu", "internet orohgui", "internet baihgui",
+  "data orohgui", "data baihgui", "holbogdohgui", "holbogdsongui", "suljee baihgui",
+];
+
+// Words that mean the problem is about paying, not about the eSIM itself.
+const TROUBLE_EXCLUDE = ["төлбөр", "tulbur", "tolbor", "qpay", "payment", "invoice", "нэхэмжлэх", "шилжүүлэг"];
+
+function isTroubleMessage(text) {
+  const t = (text || "").toLowerCase().replace(/[’`]/g, "'").trim();
+  if (!t || t.length > 300) return false;
+  if (TROUBLE_EXCLUDE.some((k) => t.includes(k))) return false;
+  return TROUBLE_TRIGGERS.some((k) => t.includes(k));
+}
+
+async function sendTroubleStart(senderId) {
+  await msg.sendQuickReplies(
+    senderId,
+    "Уучлаарай, дата ажиллахгүй байгаад харамсаж байна 😔 Хамтдаа шалгацгаая.\n\nЭхлээд утасныхаа төрлийг сонгоно уу:",
+    [
+      { title: "📱 iPhone", payload: "TROUBLE_IOS" },
+      { title: "🤖 Android", payload: "TROUBLE_ANDROID" },
+    ]
+  );
+}
+
+async function sendTroubleSteps(senderId, platform) {
+  if (platform === "IOS") {
+    await msg.sendText(
+      senderId,
+      "📱 iPhone дээр дараах дарааллаар шалгана уу:\n\n" +
+        "1️⃣ Settings → Cellular (Mobile Data) → eSIM-ээ сонгоод \"Turn On This Line\" АСААСАН эсэхийг шалгана.\n\n" +
+        "2️⃣ Settings → Cellular → Cellular Data → eSIM-ээ сонгоно (Монгол SIM биш).\n\n" +
+        "3️⃣ eSIM-ийнхээ хэсэгт орж \"Data Roaming\"-ийг заавал АСААНА ✅ (энэ нь хамгийн түгээмэл шалтгаан).\n\n" +
+        "4️⃣ Монгол SIM-ийнхээ \"Data Roaming\"-ийг УНТРААВАЛ роуминг төлбөрөөс сэргийлнэ.\n\n" +
+        "5️⃣ eSIM → Network Selection → \"Automatic\" асаалттай эсэхийг шалгана.\n\n" +
+        "6️⃣ Airplane mode-ыг асаагаад 15 секундын дараа унтрааж, болохгүй бол утсаа restart хийнэ."
+    );
+  } else {
+    await msg.sendText(
+      senderId,
+      "🤖 Android дээр дараах дарааллаар шалгана уу:\n\n" +
+        "1️⃣ Settings → Connections (Network & internet) → SIM manager (SIMs) → eSIM-ээ АСААНА.\n\n" +
+        "2️⃣ Mobile data-д eSIM-ээ сонгоно (Монгол SIM биш).\n\n" +
+        "3️⃣ Settings → Connections → Mobile networks → \"Data roaming\"-ийг заавал АСААНА ✅ (Pixel: Network & internet → SIMs → eSIM → Roaming). Энэ нь хамгийн түгээмэл шалтгаан.\n\n" +
+        "4️⃣ Монгол SIM-ийнхээ \"Data roaming\"-ийг УНТРААВАЛ роуминг төлбөрөөс сэргийлнэ.\n\n" +
+        "5️⃣ Mobile networks → Network operators → \"Select automatically\" асаалттай эсэхийг шалгана.\n\n" +
+        "6️⃣ Airplane mode-ыг асаагаад 15 секундын дараа унтрааж, болохгүй бол утсаа restart хийнэ."
+    );
+  }
+
+  await msg.sendText(
+    senderId,
+    "ℹ️ Бас шалгах зүйлс:\n\n" +
+      "• eSIM нь та тухайн улсад очсон үед тэндхийн сүлжээнд холбогдоно. Монголд байхад дата ордоггүй.\n" +
+      "• Дата дууссан эсэхийг \"Үлдэгдэл шалгах\" товчоор харна уу.\n" +
+      "• \"/өдөр\" багц: өдрийн дата дууссан бол холболт тасрахгүй ч хурд 384 Kbps орчим болж маш удаан байна.\n" +
+      "• Хятадад VPN-гүй бол Google, Facebook, Instagram, WhatsApp зэрэг апп ихэнхдээ нээгдэхгүй.\n" +
+      "• Сүлжээ барьсны дараа 1–3 минут хүлээж үзээрэй."
+  );
+
+  await msg.sendQuickReplies(senderId, "Асуудал шийдэгдсэн үү?", [
+    { title: "✅ Шийдэгдлээ", payload: "TROUBLE_FIXED" },
+    { title: "❌ Ажиллахгүй байна", payload: "TROUBLE_STILL" },
+    { title: "📶 Үлдэгдэл шалгах", payload: "CHECK_BALANCE" },
+  ]);
+}
+
 // Returns true if this message was handled by the purchase flow — caller
 // should skip the generic menu fallback in that case.
 async function handleMessage(senderId, text, payload) {
@@ -250,6 +330,40 @@ async function handleMessage(senderId, text, payload) {
   if (payload === "TOPUP_NO") {
     await db.upsertConversation(senderId, { state: "IDLE" });
     await msg.sendText(senderId, "Ойлголоо 👍 Өөр асуух зүйл байвал бичээрэй.");
+    return true;
+  }
+
+  // Troubleshooting: "my data isn't working" (checked before destination
+  // matching so "china data not working" gets help, not a plan list).
+  if (payload === "TROUBLE_IOS") {
+    await sendTroubleSteps(senderId, "IOS");
+    return true;
+  }
+
+  if (payload === "TROUBLE_ANDROID") {
+    await sendTroubleSteps(senderId, "ANDROID");
+    return true;
+  }
+
+  if (payload === "TROUBLE_FIXED") {
+    await msg.sendText(senderId, "Баяртай 🎉 Аяллаа сайхан өнгөрүүлээрэй! Өөр асуух зүйл байвал бичээрэй 🐝");
+    return true;
+  }
+
+  if (payload === "TROUBLE_STILL") {
+    await msg.sendText(
+      senderId,
+      "Ойлголоо 🙏 Бид шалгаад тусалъя. Энэ чатад эсвэл hello@beez.mn хаяг руу дараах мэдээллийг илгээнэ үү:\n\n" +
+        "• Захиалгын дугаар (B26…) эсвэл ICCID\n" +
+        "• Утасны загвар (жишээ нь: iPhone 15, Samsung S24)\n" +
+        "• Одоо байгаа улс, хот\n" +
+        "• Дэлгэцийн зураг (Cellular / Mobile network хэсэг)"
+    );
+    return true;
+  }
+
+  if (isTroubleMessage(text)) {
+    await sendTroubleStart(senderId);
     return true;
   }
 
@@ -564,7 +678,7 @@ async function handleDailyChosen(senderId, payload) {
   await msg.sendButtons(
     senderId,
     `${DISPLAY_NAMES[daily.destination] || daily.destination} — өдөр бүр ${daily.gb} GB × ${days} хоног = ${total.toLocaleString()}₮.\n` +
-      `Өдрийн дата дууссаны дараа хурд ${daily.fupKbps} Kbps болж үргэлжилнэ.\n\n` +
+      `Өдрийн дата дууссаны дараа хурд ${daily.fupKbps} Kbps болж үргэлжилнэ. Хоног анхны холболтоос эхэлнэ.\n\n` +
       `Хэрхэн төлөх вэ?`,
     [
       { title: "QPAY төлөх", payload: "PAYD_QPAY" },
@@ -665,7 +779,7 @@ async function handleUsageOrderReply(senderId, text) {
   if (!/^[A-Z]\d{8,}$/.test(orderNo)) {
     await sendMainMenu(
       senderId,
-      "Захиалгын дугаар таарсангүй 😕 Дугаараа дахин бичнэ үү (жишээ нь: B26*********), эсвэл доороос сонгоно уу:"
+      "Захиалгын дугаар таарсангүй 😕 Дугаараа дахин бичнэ үү (жишээ нь: B26020700440027), эсвэл доороос сонгоно уу:"
     );
     return true;
   }
@@ -729,7 +843,7 @@ async function handleTopupYes(senderId, convo) {
   if (!packages.length) {
     await msg.sendText(
       senderId,
-      "Уучлаарай, энэ eSIM-д одоогоор дата нэмэх боломжгүй байна. Манай харилцагч үйлчилгээний багтай холбогдоно уу."
+      "Уучлаарай, энэ eSIM-д одоогоор дата нэмэх боломжгүй байна. Манай тусламжийн багтай холбогдоно уу."
     );
     return true;
   }
@@ -853,7 +967,7 @@ async function handleTopupBank(senderId, payload) {
       `IBAN: MN270004000416075929\n` +
       `Дүн: ${info.priceMnt.toLocaleString()}₮\n` +
       `Гүйлгээний утга: ${bankCode}\n\n` +
-      `Гүйлгээний утга дээр ${bankCode} кодыг заавал бичнэ үү. Шилжүүлсний дараа ГҮЙЛГЭЭ АМЖИЛТТАЙ баримтын зургийг (screenshot) энд илгээнэ үү. Төлбөр баталгаажмагц дата автоматаар нэмэгдэнэ.`
+      `Гүйлгээний утга дээр ${bankCode} кодыг заавал бичнэ үү. Шилжүүлсний дараа гүйлгээний баримтын зургийг (screenshot) энд илгээнэ үү. Төлбөр баталгаажмагц дата автоматаар нэмэгдэнэ.`
   );
   return true;
 }
