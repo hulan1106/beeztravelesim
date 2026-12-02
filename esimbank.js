@@ -6,7 +6,9 @@
 //  - The Gmail Apps Script posts each real TDB deposit to /webhook/bank   -> onDeposit
 //  - The customer sends a screenshot of the transfer                      -> handleScreenshot
 //  - Claude reads the screenshot (amount, time, account, note). The eSIM is only sent if a
-//    real, unclaimed deposit with the same amount arrived at about the same time.
+//    real, unclaimed deposit with the same amount arrived after the customer picked "bank transfer"
+//    and its MINUTE is close to the minute printed on the receipt. The hour and the date are
+//    ignored on purpose: phones in other time zones (western Mongolia, abroad) show another hour.
 //  - If the bank email is late, the order waits and is completed as soon as the deposit arrives.
 //
 // Order kinds stored in bank_orders:
@@ -31,8 +33,11 @@ const ACCOUNT_DIGITS = (process.env.RECEIPT_ACCOUNT_DIGITS || "416075929,4003312
 const OWNER_PSID = process.env.OWNER_PSID || ""; // optional: your own Messenger ID for alerts
 
 const MIN = 60 * 1000;
-const TOLERANCE_MS = Number(process.env.TIME_TOLERANCE_MIN || 10) * MIN; // receipt time vs email time
-const MAX_RECEIPT_AGE_MS = Number(process.env.MAX_RECEIPT_AGE_MIN || 60) * MIN; // reject old screenshots
+const TOLERANCE_MS = Number(process.env.TIME_TOLERANCE_MIN || 10) * MIN; // used only when a receipt has no time
+// Minute-of-hour on the receipt vs minute-of-hour of the bank email (0-30). The hour is ignored.
+const MINUTE_TOLERANCE = Number(process.env.MINUTE_TOLERANCE || 10);
+// A deposit may be this much earlier than the moment the customer chose bank transfer.
+const PENDING_SLACK_SECONDS = Number(process.env.PENDING_SLACK_MIN || 5) * 60;
 const WAIT_MINUTES = 60; // how long an order waits for its bank email
 
 let provision = null; // async (senderId, plan, transactionKey) => sends the eSIM
@@ -68,6 +73,8 @@ async function ensureTables() {
   await db.pool.query(`ALTER TABLE bank_orders ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'ESIM'`);
   await db.pool.query(`ALTER TABLE bank_orders ADD COLUMN IF NOT EXISTS extra JSONB`);
   await db.pool.query(`ALTER TABLE bank_orders ALTER COLUMN plan_id DROP NOT NULL`);
+  // Minute of the hour (0-59) printed on the customer's receipt. The hour is not stored.
+  await db.pool.query(`ALTER TABLE bank_orders ADD COLUMN IF NOT EXISTS receipt_minute INTEGER`);
 }
 
 function init(ctx) {
@@ -192,11 +199,14 @@ async function extractReceipt(imageUrl) {
   return JSON.parse(m[0]);
 }
 
-// Receipt times are Mongolian local time (UTC+8).
-function parseReceiptTime(dt) {
+// Only the MINUTE of the receipt time is used. The hour and the date depend on the time zone of the
+// customer's phone, so they are ignored. Returns 0-59, or null if there is no usable time.
+function parseReceiptMinute(dt) {
   if (!dt) return null;
-  const t = new Date(String(dt).trim().replace(" ", "T") + ":00+08:00").getTime();
-  return Number.isNaN(t) ? null : t;
+  const m = String(dt).match(/(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const minute = Number(m[2]);
+  return minute >= 0 && minute <= 59 ? minute : null;
 }
 
 // ---------- helpers ----------
@@ -240,22 +250,56 @@ async function tryResolve(code) {
     }
     order = o.rows[0];
 
-    const ref = order.receipt_at || order.waiting_since;
-    const tolSeconds = (order.receipt_at ? TOLERANCE_MS : TOLERANCE_MS * 3) / 1000; // no time on receipt -> looser
+    // Minute printed on the receipt. Orders saved before this change only have receipt_at.
+    let receiptMinute = null;
+    if (order.receipt_minute !== null && order.receipt_minute !== undefined) receiptMinute = Number(order.receipt_minute);
+    else if (order.receipt_at) receiptMinute = new Date(order.receipt_at).getUTCMinutes();
 
-    const d = await client.query(
-      `UPDATE bank_deposits SET claimed_by_order = $1, claimed_at = now()
-       WHERE id = (
-         SELECT id FROM bank_deposits
-         WHERE claimed_by_order IS NULL AND amount = $2
-           AND abs(extract(epoch FROM (received_at - $3::timestamptz))) <= $4::float8
-         ORDER BY abs(extract(epoch FROM (received_at - $3::timestamptz))) ASC
-         LIMIT 1
-         FOR UPDATE SKIP LOCKED
-       )
-       RETURNING id`,
-      [code, order.amount, ref, tolSeconds]
-    );
+    // A deposit must have the exact amount, be unclaimed, and have arrived after the customer chose
+    // bank transfer (minus a little slack). With a time on the receipt, the minute of the hour must
+    // also be close (the hour and date are NOT compared). Mongolia is UTC+8, a whole-hour offset,
+    // so the UTC minute equals the local minute.
+    let d;
+    if (receiptMinute !== null) {
+      d = await client.query(
+        `UPDATE bank_deposits SET claimed_by_order = $1, claimed_at = now()
+         WHERE id = (
+           SELECT id FROM (
+             SELECT id, received_at,
+                    LEAST(abs(m - $3::int), 60 - abs(m - $3::int)) AS gap
+             FROM (
+               SELECT id, received_at,
+                      EXTRACT(MINUTE FROM received_at AT TIME ZONE 'UTC')::int AS m
+               FROM bank_deposits
+               WHERE claimed_by_order IS NULL AND amount = $2
+                 AND received_at >= $4::timestamptz - make_interval(secs => $5::float8)
+             ) x
+           ) y
+           WHERE gap <= $6::int
+           ORDER BY gap ASC, abs(extract(epoch FROM (received_at - $7::timestamptz))) ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED
+         )
+         RETURNING id`,
+        [code, order.amount, receiptMinute, order.created_at, PENDING_SLACK_SECONDS, MINUTE_TOLERANCE, order.waiting_since]
+      );
+    } else {
+      // No time on the receipt: the deposit must simply be recent.
+      d = await client.query(
+        `UPDATE bank_deposits SET claimed_by_order = $1, claimed_at = now()
+         WHERE id = (
+           SELECT id FROM bank_deposits
+           WHERE claimed_by_order IS NULL AND amount = $2
+             AND received_at >= $3::timestamptz - make_interval(secs => $4::float8)
+             AND abs(extract(epoch FROM (received_at - $5::timestamptz))) <= $6::float8
+           ORDER BY abs(extract(epoch FROM (received_at - $5::timestamptz))) ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED
+         )
+         RETURNING id`,
+        [code, order.amount, order.created_at, PENDING_SLACK_SECONDS, order.waiting_since, (TOLERANCE_MS * 3) / 1000]
+      );
+    }
     if (!d.rows[0]) {
       await client.query("ROLLBACK");
       return false;
@@ -354,13 +398,10 @@ async function handleScreenshot({ senderId, imageUrl }) {
     return;
   }
 
-  // Receipt must be recent (stops reuse of old screenshots).
-  const receiptAt = parseReceiptTime(receipt.datetime);
-  const now = Date.now();
-  if (receiptAt && (now - receiptAt > MAX_RECEIPT_AGE_MS || receiptAt - now > TOLERANCE_MS)) {
-    await msg.sendText(senderId, "Энэ баримт хуучин эсвэл цаг нь таарахгүй байна. Саяхан хийсэн гүйлгээний баримтыг илгээнэ үү.");
-    return;
-  }
+  // Only the minute on the receipt is used (hour/date depend on the customer's time zone).
+  // Old screenshots can't be reused: the deposit has to be unclaimed and newer than the moment
+  // the customer chose bank transfer.
+  const receiptMinute = parseReceiptMinute(receipt.datetime);
 
   // Which order? Prefer the code written in the transfer note, otherwise match by amount.
   const amount = Number(receipt.amount_mnt);
@@ -379,9 +420,9 @@ async function handleScreenshot({ senderId, imageUrl }) {
 
   // Put the order on the waiting list FIRST, so a deposit arriving right now can't be missed.
   await db.pool.query(
-    `UPDATE bank_orders SET status = 'WAITING', receipt_at = $2, waiting_since = now()
+    `UPDATE bank_orders SET status = 'WAITING', receipt_at = NULL, receipt_minute = $2, waiting_since = now()
      WHERE code = $1 AND status IN ('PENDING', 'WAITING')`,
-    [order.code, receiptAt ? new Date(receiptAt) : null]
+    [order.code, receiptMinute]
   );
 
   const paid = await tryResolve(order.code);
