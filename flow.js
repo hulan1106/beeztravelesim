@@ -140,7 +140,7 @@ async function askCountry(senderId) {
   );
 }
 
-// --- MAIN MENU (two buttons) ---
+// --- MAIN MENU (three buttons) ---
 // Shown when a customer messages and the bot doesn't recognize the text.
 // Quick-reply titles must stay under 20 characters.
 async function sendMainMenu(senderId, text) {
@@ -150,8 +150,106 @@ async function sendMainMenu(senderId, text) {
     [
       { title: "🛒 Шинэ eSIM авах", payload: "BUY_NEW" },
       { title: "📶 Үлдэгдэл шалгах", payload: "CHECK_BALANCE" },
+      { title: "📲 Суулгах заавар", payload: "INSTALL_GUIDE" },
     ]
   );
+}
+
+// --- eSIM INSTALL GUIDE (iPhone / Android) ---
+// Main menu button "📲 Суулгах заавар", or the customer writes "суулгах заавар", "заавар",
+// "how to install" ... Matched as a substring.
+const INSTALL_TRIGGERS = [
+  "суулгах заавар", "суулгах", "заавар", "яаж суулгах", "хэрхэн суулгах", "яаж суулгана",
+  "install", "how to install", "setup guide", "instruction",
+  "suulgah", "zaavar", "yaj suulgah", "hereg suulgah",
+];
+
+function isInstallMessage(text) {
+  const t = (text || "").toLowerCase().trim();
+  if (!t || t.length > 120) return false;
+  return INSTALL_TRIGGERS.some((k) => t.includes(k));
+}
+
+async function sendInstallStart(senderId) {
+  await msg.sendQuickReplies(
+    senderId,
+    "📲 eSIM суулгах заавар. Утасныхаа төрлийг сонгоно уу:",
+    [
+      { title: "📱 iPhone", payload: "INSTALL_IOS" },
+      { title: "🤖 Android", payload: "INSTALL_ANDROID" },
+    ]
+  );
+}
+
+// Optional step-by-step pictures. Upload the image to your WordPress media library and put its
+// full https:// address in the Railway variables INSTALL_IMG_IOS / INSTALL_IMG_ANDROID.
+// Leave a variable empty and no picture is sent.
+async function sendInstallImage(senderId, platform) {
+  const url = platform === "IOS" ? process.env.INSTALL_IMG_IOS : process.env.INSTALL_IMG_ANDROID;
+  if (!url) return;
+  try {
+    await msg.sendImage(senderId, url);
+  } catch (e) {
+    console.error("[install] image failed:", e.response?.data || e.message);
+  }
+}
+
+async function sendInstallSteps(senderId, platform) {
+  if (platform === "IOS") {
+    await msg.sendText(
+      senderId,
+      "📱 iPhone дээр eSIM суулгах\n\n" +
+        "✅ Эхлээд шалгах зүйл:\n" +
+        "• iPhone XS болон түүнээс шинэ, iOS 16 буюу түүнээс дээш\n" +
+        "• Утас оператороос түгжигдээгүй (unlocked)\n" +
+        "• Интернэтэд (Wi-Fi) холбогдсон\n\n" +
+        "1️⃣ Settings → Cellular (Mobile Data) → Add eSIM → Use QR Code\n\n" +
+        "2️⃣ Захиалгын QR кодыг уншуулна. QR-г өөр дэлгэц (компьютер, таблет) дээр нээж уншуулна. Хэрэв QR нэг утсан дээрээ байвал имэйл/хуудас дээрх «📱 iPhone дээр суулгах» товчийг дарна.\n\n" +
+        "3️⃣ «Activate eSIM» дэлгэц дээр Continue дарна. «Cellular Plan Labels» дээр eSIM-даа нэр өгнө (жишээ нь: eSIM эсвэл Travel), Continue → Done.\n\n" +
+        "4️⃣ Default Line-д Монгол SIM-ээ (Primary) үлдээнэ. Cellular Data-д eSIM-ээ сонгоно.\n\n" +
+        "⏳ Суулгахад 1–2 минут шаардлагатай."
+    );
+    await sendInstallImage(senderId, "IOS");
+    await msg.sendText(
+      senderId,
+      "🌍 Улсдаа очоод:\n\n" +
+        "1️⃣ Settings → Cellular → eSIM-ээ сонгож «Turn On This Line» асаана.\n" +
+        "2️⃣ Cellular Data → eSIM-ээ сонгоно.\n" +
+        "3️⃣ eSIM-ийн «Data Roaming»-ийг заавал АСААНА ✅\n" +
+        "4️⃣ Монгол SIM-ийн «Data Roaming»-ийг УНТРААНА (роуминг төлбөрөөс сэргийлнэ).\n\n" +
+        "⚠️ QR код зөвхөн нэг удаа суулгагдана. eSIM-ээ устгаж (Delete eSIM) болохгүй — устгавал дахин суулгах боломжгүй."
+    );
+  } else {
+    await msg.sendText(
+      senderId,
+      "🤖 Android дээр eSIM суулгах\n\n" +
+        "✅ Эхлээд шалгах зүйл:\n" +
+        "• Утас eSIM дэмждэг байх (жишээ нь Samsung S20-с хойших, Pixel 3-с хойших)\n" +
+        "• Утас оператороос түгжигдээгүй (unlocked)\n" +
+        "• Интернэтэд (Wi-Fi) холбогдсон\n\n" +
+        "1️⃣ Settings → Connections → SIM card manager → Add mobile plan\n\n" +
+        "2️⃣ «Scan carrier QR code» сонгоно. (Pixel: Settings → Network & internet → SIMs → ➕ → «Download a SIM instead?» → Next)\n\n" +
+        "3️⃣ Захиалгын QR кодыг уншуулж, Add / Confirm дарна. QR-г өөр дэлгэц дээр нээж уншуулна. Хэрэв QR нэг утсан дээрээ байвал имэйл/хуудас дээрх «🤖 Android дээр суулгах» товчийг дарна.\n\n" +
+        "(Утасны брэндээс хамаарч цэсийн нэр бага зэрэг өөр байж болно.)\n\n" +
+        "⏳ Суулгахад 1–2 минут шаардлагатай."
+    );
+    await sendInstallImage(senderId, "ANDROID");
+    await msg.sendText(
+      senderId,
+      "🌍 Улсдаа очоод:\n\n" +
+        "1️⃣ Settings → Connections → SIM card manager → eSIM-ээ АСААНА.\n" +
+        "2️⃣ Mobile data-д eSIM-ээ сонгоно.\n" +
+        "3️⃣ Mobile networks → «Data roaming»-ийг заавал АСААНА ✅\n" +
+        "4️⃣ Монгол SIM-ийн «Data roaming»-ийг УНТРААНА (роуминг төлбөрөөс сэргийлнэ).\n\n" +
+        "⚠️ QR код зөвхөн нэг удаа суулгагдана. eSIM-ээ устгаж (Remove / Delete) болохгүй — устгавал дахин суулгах боломжгүй."
+    );
+  }
+
+  await msg.sendQuickReplies(senderId, "Өөр юугаар туслах уу?", [
+    { title: "🛒 Шинэ eSIM авах", payload: "BUY_NEW" },
+    { title: "📶 Үлдэгдэл шалгах", payload: "CHECK_BALANCE" },
+    { title: "🛠 Дата ажиллахгүй", payload: "TROUBLE_START" },
+  ]);
 }
 
 // --- "MY DATA ISN'T WORKING" TROUBLESHOOTING ---
@@ -335,6 +433,26 @@ async function handleMessage(senderId, text, payload) {
 
   // Troubleshooting: "my data isn't working" (checked before destination
   // matching so "china data not working" gets help, not a plan list).
+  if (payload === "INSTALL_GUIDE") {
+    await sendInstallStart(senderId);
+    return true;
+  }
+
+  if (payload === "INSTALL_IOS") {
+    await sendInstallSteps(senderId, "IOS");
+    return true;
+  }
+
+  if (payload === "INSTALL_ANDROID") {
+    await sendInstallSteps(senderId, "ANDROID");
+    return true;
+  }
+
+  if (payload === "TROUBLE_START") {
+    await sendTroubleStart(senderId);
+    return true;
+  }
+
   if (payload === "TROUBLE_IOS") {
     await sendTroubleSteps(senderId, "IOS");
     return true;
@@ -364,6 +482,11 @@ async function handleMessage(senderId, text, payload) {
 
   if (isTroubleMessage(text)) {
     await sendTroubleStart(senderId);
+    return true;
+  }
+
+  if (isInstallMessage(text)) {
+    await sendInstallStart(senderId);
     return true;
   }
 
