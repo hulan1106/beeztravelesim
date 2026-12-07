@@ -420,7 +420,12 @@ async function handleMessage(senderId, text, payload) {
 // most 13 quick replies. Daily buttons look like "2GB/өдөр 44,000₮".
 const MAX_QUICK_REPLIES = 13;
 
+// Daily "unlimited" plans (2 GB/day, 5 GB/day) are switched OFF. To turn them back on, set the
+// Railway variable DAILY_ENABLED=true (no code change needed).
+const DAILY_ENABLED = process.env.DAILY_ENABLED === "true";
+
 function dailyPlansFor(destination, days) {
+  if (!DAILY_ENABLED) return [];
   if (!days || days > esimaccess.DAILY_MAX_DAYS) return [];
   return esimaccess.getDailyPlans(destination);
 }
@@ -652,6 +657,11 @@ async function handlePayBank(senderId, planId) {
 
 // Customer tapped a daily-plan button: payload = DAILY|<packageCode>|<days>.
 async function handleDailyChosen(senderId, payload) {
+  if (!DAILY_ENABLED) {
+    // An old button from an earlier chat was tapped.
+    await msg.sendText(senderId, "Уучлаарай, энэ багц одоогоор байхгүй байна. «дахин эхлэх» гэж бичээд өөр багц сонгоно уу.");
+    return true;
+  }
   const [, code, daysStr] = payload.split("|");
   const days = parseInt(daysStr, 10);
   const daily = esimaccess.getDailyPlanByCode(code);
@@ -691,6 +701,7 @@ async function handleDailyChosen(senderId, payload) {
 // Reads the customer's remembered daily choice and recomputes the price.
 // Returns { daily, days, total } or null if nothing valid is remembered.
 async function getDailyOrder(senderId) {
+  if (!DAILY_ENABLED) return null;
   const convo = await db.getConversation(senderId);
   if (!convo?.daily_code || !convo.daily_days) return null;
   const daily = esimaccess.getDailyPlanByCode(convo.daily_code);
