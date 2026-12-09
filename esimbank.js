@@ -429,7 +429,7 @@ async function handleScreenshot({ senderId, imageUrl }) {
   if (!paid) {
     await msg.sendText(
       senderId,
-      "Баримтыг хүлээн авлаа. Банкны гүйлгээг шалгаж байна — баталгаажмагц еСИМ-ийг энд автоматаар илгээнэ. 1 цагийн дотор ирэхгүй бол бидэнтэй холбогдоно уу."
+      "Баримтыг хүлээн авлаа. Банкны гүйлгээг шалгаж байна — баталгаажмагц еСИМ-ийг энд автоматаар илгээнэ. 3 минутын дотор ирэхгүй бол бидэнтэй холбогдоно уу."
     );
     await notifyOwner(`Waiting for deposit: ${amount} MNT, ${order.code}, from ${senderId}.`);
   }
