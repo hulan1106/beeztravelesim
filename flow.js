@@ -543,9 +543,20 @@ async function handleMessage(senderId, text, payload) {
 // most 13 quick replies. Daily buttons look like "2GB/өдөр 44,000₮".
 const MAX_QUICK_REPLIES = 13;
 
-// Daily "unlimited" plans (2 GB/day, 5 GB/day) are switched OFF. To turn them back on, set the
-// Railway variable DAILY_ENABLED=true (no code change needed).
-const DAILY_ENABLED = process.env.DAILY_ENABLED === "true";
+// Daily "unlimited" plans (2 GB/day, 5 GB/day) are ON. To switch them off without a code change,
+// set the Railway variable DAILY_ENABLED=false.
+const DAILY_ENABLED = process.env.DAILY_ENABLED !== "false";
+
+// Customer-facing names. The buttons show NO price: the total is calculated only after the
+// customer taps one. (Quick-reply titles are limited to 20 characters, so the button is short
+// and the full name is written in the message text.)
+const DAILY_LABELS = {
+  2: { full: "Хязгааргүй дата /өдөрт 2 GB/", button: "♾ Хязгааргүй 2GB" },
+  5: { full: "Хязгааргүй дата /5 GB өдөрт/", button: "♾ Хязгааргүй 5GB" },
+};
+function dailyLabel(gb) {
+  return DAILY_LABELS[Number(gb)] || { full: `Хязгааргүй дата /өдөрт ${gb} GB/`, button: `♾ Хязгааргүй ${gb}GB` };
+}
 
 function dailyPlansFor(destination, days) {
   if (!DAILY_ENABLED) return [];
@@ -562,7 +573,7 @@ function buildPlanButtons(plans, destination, days) {
       payload: `PLAN|${p.id}`,
     }));
   const dailyButtons = daily.map((d) => ({
-    title: `${d.gb}GB/өдөр ${esimaccess.dailyTotalMnt(d.perDayMnt, days).toLocaleString()}₮`,
+    title: dailyLabel(d.gb).button,
     payload: `DAILY|${d.code}|${days}`,
   }));
   return normal.concat(dailyButtons);
@@ -571,15 +582,8 @@ function buildPlanButtons(plans, destination, days) {
 function planPrompt(intro, destination, days) {
   const daily = dailyPlansFor(destination, days);
   if (!daily.length) return intro;
-  const speeds = daily.map((d) => d.fupKbps);
-  const lo = Math.min(...speeds);
-  const hi = Math.max(...speeds);
-  const speedText = lo === hi ? `${lo} Kbps` : `${lo}–${hi} Kbps`;
-  return (
-    `${intro}\n\n` +
-    `📅 "/өдөр" багц: өдөр бүр 2 эсвэл 5 GB. Өдрийн дата дууссаны дараа холболт тасрахгүй, хурд ${speedText} болж үргэлжилнэ. ` +
-    `Үнэ ${days} хоногоор бодогдсон.`
-  );
+  const names = daily.map((d) => `• ${dailyLabel(d.gb).full}`).join("\n");
+  return `${intro}\n\n♾ Өдөр бүр дата шинэчлэгддэг багцууд:\n${names}`;
 }
 
 async function handleDaysReply(senderId, convo, text) {
@@ -810,7 +814,7 @@ async function handleDailyChosen(senderId, payload) {
 
   await msg.sendButtons(
     senderId,
-    `${DISPLAY_NAMES[daily.destination] || daily.destination} — өдөр бүр ${daily.gb} GB × ${days} хоног = ${total.toLocaleString()}₮.\n` +
+    `${DISPLAY_NAMES[daily.destination] || daily.destination} — ${dailyLabel(daily.gb).full}\n${days} хоног = ${total.toLocaleString()}₮.\n` +
       `Өдрийн дата дууссаны дараа хурд ${daily.fupKbps} Kbps болж үргэлжилнэ. Хоног анхны холболтоос эхэлнэ.\n\n` +
       `Хэрхэн төлөх вэ?`,
     [
