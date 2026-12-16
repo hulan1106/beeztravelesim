@@ -652,10 +652,10 @@ async function handleDaysReply(senderId, convo, text) {
     daily_code: null,
     daily_days: days,
     daily_price_mnt: null,
-  });
+ });
   await msg.sendQuickReplies(
     senderId,
-    planPrompt("Дата хэмжээгээ сонгоно уу:", convo.destination, days),
+    "Дата хэмжээгээ сонгоно уу:",
     buildPlanButtons(plans, convo.destination, days)
   );
   return true;
