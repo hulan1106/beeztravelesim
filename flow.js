@@ -1071,7 +1071,7 @@ async function handlePayQpayDaily(senderId) {
   );
 
   // Bottom button: for customers whose QPAY did not work.
-  await msg.sendQuickReplies(senderId, "QPAY ажиллахгүй байна уу?", [
+  await msg.sendQuickReplies(senderId, "Дансаар шилжүүлэх үү?", [
     { title: "Дансаар шилжүүлэх", payload: "PAYD_BANK" },
   ]);
   return true;
@@ -1272,7 +1272,7 @@ async function handleTopupQpay(senderId, payload) {
   );
 
   // Bottom button: for customers whose QPAY did not work.
-  await msg.sendQuickReplies(senderId, "QPAY ажиллахгүй байна уу?", [
+  await msg.sendQuickReplies(senderId, "Дансаар шилжүүлэх үү?", [
     { title: "Дансаар шилжүүлэх", payload: `TOPUPBANK|${packageCode}|${iccid}|${orderNo}` },
   ]);
   return true;
