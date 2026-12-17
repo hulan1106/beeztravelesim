@@ -938,7 +938,7 @@ async function handlePayQpay(senderId, planId) {
   );
 
   // Bottom button: for customers whose QPAY did not work.
-  await msg.sendQuickReplies(senderId, "QPAY ажиллахгүй байна уу?", [
+  await msg.sendQuickReplies(senderId, "Дансаар шилжүүлэх үү?", [
     { title: "Дансаар шилжүүлэх", payload: `PAY_BANK|${plan.id}` },
   ]);
   return true;
