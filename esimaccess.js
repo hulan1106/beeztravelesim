@@ -24,19 +24,19 @@ function headers() {
 // ---------------------------------------------------------------------------
 const DAILY_PLANS = {
   "China mainland": [
-    { gb: 2, code: "PBUK9LV51", perDayMnt: 8640,  fupKbps: 384 },
+    { gb: 2, code: "PBUK9LV51", perDayMnt: 8000,  fupKbps: 384 },
     { gb: 5, code: "P78LXV6UX", perDayMnt: 17280, fupKbps: 384 },
   ],
   "South Korea": [
-    { gb: 2, code: "PD97RF0HS", perDayMnt: 11520, fupKbps: 512 },
+    { gb: 2, code: "PD97RF0HS", perDayMnt: 10000, fupKbps: 512 },
     { gb: 5, code: "PX9TSB16T", perDayMnt: 28080, fupKbps: 384 },
   ],
   "Japan": [
-    { gb: 2, code: "PPWBVT0BF", perDayMnt: 14400, fupKbps: 384 },
+    { gb: 2, code: "PPWBVT0BF", perDayMnt: 12500, fupKbps: 384 },
     { gb: 5, code: "PFFM6ED75", perDayMnt: 31680, fupKbps: 384 },
   ],
   "Thailand": [
-    { gb: 2, code: "P2R7CWSN9", perDayMnt: 11520, fupKbps: 384 },
+    { gb: 2, code: "P2R7CWSN9", perDayMnt: 10500, fupKbps: 384 },
     { gb: 5, code: "P5FEBX7X4", perDayMnt: 27288, fupKbps: 384 },
   ],
 };
