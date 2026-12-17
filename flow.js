@@ -196,7 +196,7 @@ async function sendNavButtons(senderId) {
 async function sendMainMenu(senderId, text) {
   await msg.sendQuickReplies(
     senderId,
-    text || "Сайн байна уу! 📲 Монголчуудын аяллын сонголт Beez Travel eSIM-д тавтай морил. Та сонголтоо хийнэ үү:",
+    text || "Сайн байна уу! 📲 Монголчуудын аяллын сонголт Beez Travel eSIM-д тавтай морил. ✅ Та сонголтоо хийнэ үү:",
     [
       { title: "🛒 Шинэ eSIM авах", payload: "BUY_NEW" },
       { title: "📶 Үлдэгдэл шалгах", payload: "CHECK_BALANCE" },
