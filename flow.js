@@ -641,19 +641,29 @@ function buildPlanButtons(plans, destination, days) {
       payload: `PLAN|${p.id}`,
     }));
   const dailyButtons = daily.map((d) => ({
-    title: `♾ ${d.gb}GB ₮${Number(d.perDayMnt).toLocaleString("en-US")}/өдөр`.slice(0, 20),
+    title: dailyButtonTitle(d),
     payload: `DAILY|${d.code}|${days}`,
   }));
   return normal.concat(dailyButtons);
 }
 
-function planPrompt(intro, destination, days) {
-  const daily = dailyPlansFor(destination, days);
-  if (!daily.length) return intro;
-  const names = daily
-    .map((d) => `• Хязгааргүй ${d.gb}GB ₮${Number(d.perDayMnt).toLocaleString("en-US")}/өдөр`)
-    .join("\n");
-  return `${intro}\n\n♾ Өдөр бүр дата шинэчлэгддэг багц:\n${names}`;
+// Messenger quick-reply titles are limited to 20 characters, so the ideal
+// "Хязгааргүй 2GB ₮8,000 өдөр" (26 chars) cannot fit. This picks the longest
+// version that fits, and never cuts a price in the middle.
+function dailyButtonTitle(d) {
+  const p = Number(d.perDayMnt).toLocaleString("en-US");
+  const options = [
+    `Хязгааргүй ${d.gb}GB ₮${p} өдөр`,
+    `Хязгааргүй ${d.gb}GB ₮${p}`,
+    `Хязгааргүй ${d.gb}GB₮${p}`,
+    `♾ ${d.gb}GB ₮${p}/өдөр`,
+  ];
+  return options.find((o) => o.length <= 20) || options[options.length - 1].slice(0, 20);
+}
+
+// The prompt stays on its own — the price is shown on the button itself.
+function planPrompt(intro) {
+  return intro;
 }
 
 // --- UNLIMITED SHORTCUT ---
