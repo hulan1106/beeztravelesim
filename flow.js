@@ -113,6 +113,40 @@ function isGreeting(text) {
   return GREETING_TRIGGERS.includes(t);
 }
 
+// --- "ХЯЗГААРГҮЙ" (UNLIMITED) → automatically picks the 2 GB/day plan ---
+// Matches ү/у and ө/о variants and common typos by checking for the word stem.
+function isUnlimitedMessage(text) {
+  const t = (text || "")
+    .toLowerCase()
+    .replace(/ү/g, "у")
+    .replace(/ө/g, "о")
+    .replace(/ё/g, "е");
+  return (
+    t.includes("хязгаар") ||
+    t.includes("хязгаа") ||
+    t.includes("хязгр") ||
+    t.includes("hyazgaar") ||
+    t.includes("hezgaar") ||
+    t.includes("hyzgaar") ||
+    t.includes("unlimited")
+  );
+}
+
+// True if the message reads like a question ("Хязгааргүй байгаа юу?").
+// (\b doesn't work with Cyrillic in JS, so whitespace/end anchors are used.)
+function looksLikeQuestion(text) {
+  return /\?|юу|(^|\s)(уу|үү|yu|uu)(?=$|[\s?!.,])/i.test(text || "");
+}
+
+// Pulls a day count out of text, ignoring "2GB"-style numbers.
+function extractDays(text) {
+  const cleaned = (text || "").toLowerCase().replace(/\d+([.,]\d+)?\s*(gb|гб)/g, "");
+  const m = cleaned.match(/\d+/);
+  if (!m) return null;
+  const n = parseInt(m[0], 10);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 function matchDestination(text) {
   const t = (text || "").trim().toLowerCase();
   if (!t) return null;
@@ -490,6 +524,36 @@ async function handleMessage(senderId, text, payload) {
     return true;
   }
 
+  // "хязгааргүй" → automatically choose the unlimited 2 GB/day plan.
+  // Uses the country / days from the message, or the ones already remembered.
+  if (isUnlimitedMessage(text)) {
+    const dest = matchDestination(text) || convo?.destination || null;
+    const days =
+      extractDays(text) ||
+      (dest && dest === convo?.destination ? convo?.daily_days : null) ||
+      null;
+    return startUnlimited(senderId, dest, days, { isQuestion: looksLikeQuestion(text) });
+  }
+
+  // Customer is answering our follow-up questions in the unlimited flow.
+  if (state === "AWAITING_COUNTRY_UNLIMITED") {
+    const dest = matchDestination(text);
+    if (dest) return startUnlimited(senderId, dest, extractDays(text));
+    await msg.sendText(
+      senderId,
+      `Уучлаарай, "${(text || "").trim()}" гэсэн улсыг олсонгүй 😕 Хот бичсэн бол улсынх нь нэрийг бичээрэй.`
+    );
+    await askCountry(senderId);
+    return true;
+  }
+
+  if (state === "AWAITING_DAYS_UNLIMITED" && !matchDestination(text)) {
+    const days = extractDays(text);
+    if (days) return startUnlimited(senderId, convo.destination, days);
+    await msg.sendText(senderId, "Хоногийн тоог зөвхөн тоогоор бичнэ үү, жишээ нь: 7");
+    return true;
+  }
+
   // Recognized trigger words always interrupt whatever step the customer is
   // currently on — e.g. typing "хятад" while the bot is waiting for an order
   // number should switch to buying a plan, not get swallowed as an invalid
@@ -592,6 +656,55 @@ function planPrompt(intro, destination, days) {
   return `${intro}\n\n♾ Өдөр бүр дата шинэчлэгддэг багц:\n${names}`;
 }
 
+// --- UNLIMITED SHORTCUT ---
+// Automatically picks "Хязгааргүй дата 2 GB/өдөр" once country + days are known.
+// Asks only for what's still missing. Uses temporary states so no DB change is needed.
+// When the customer asked it as a question ("Хязгааргүй байгаа юу?"), it first
+// answers "Тийм, байгаа" — but only if the plan really exists for that country.
+async function startUnlimited(senderId, destination, days, { isQuestion = false } = {}) {
+  const confirm = async () => {
+    if (isQuestion) await msg.sendText(senderId, "Тийм, байгаа ✅ Хязгааргүй дата /өдөрт 2 GB/ багц байгаа.");
+  };
+
+  if (!destination) {
+    await confirm();
+    await db.upsertConversation(senderId, { state: "AWAITING_COUNTRY_UNLIMITED", ...CLEAR_DAILY });
+    await askCountry(senderId);
+    return true;
+  }
+
+  const plan = dailyPlansFor(destination, 1).find((d) => Number(d.gb) === 2);
+  if (!plan) {
+    // No confirmation here: this country has no unlimited plan.
+    await db.upsertConversation(senderId, { state: "AWAITING_DAYS", destination, ...CLEAR_DAILY });
+    await msg.sendText(
+      senderId,
+      `Уучлаарай, ${DISPLAY_NAMES[destination] || destination} чиглэлд хязгааргүй багц байхгүй байна. ` +
+        `Хэдэн хоног явах вэ? Тоогоор бичнэ үү (жишээ нь: 7)`
+    );
+    return true;
+  }
+
+  if (!days) {
+    await confirm();
+    await db.upsertConversation(senderId, { state: "AWAITING_DAYS_UNLIMITED", destination, ...CLEAR_DAILY });
+    await msg.sendText(
+      senderId,
+      `${DISPLAY_NAMES[destination]} руу хэдэн хоног явах вэ? Тоогоор бичнэ үү (жишээ нь: 7)`
+    );
+    return true;
+  }
+
+  if (days > esimaccess.DAILY_MAX_DAYS) {
+    await msg.sendText(senderId, `Хязгааргүй багц дээд тал нь ${esimaccess.DAILY_MAX_DAYS} хоног байна. Хоногийн тоог багасгаж бичнэ үү.`);
+    return true;
+  }
+
+  await confirm();
+  // Same path as tapping the "♾ Хязгааргүй 2GB" button.
+  return handleDailyChosen(senderId, `DAILY|${plan.code}|${days}`);
+}
+
 async function handleDaysReply(senderId, convo, text) {
   const days = parseInt((text || "").trim(), 10);
   if (!Number.isInteger(days) || days <= 0) {
@@ -651,7 +764,8 @@ async function handleDaysReply(senderId, convo, text) {
     }
   }
 
-  // Remember the typed days (daily plans are priced by them) and clear any old daily choice.
+  // Remember the typed days (daily plans are priced by them, and normal plans
+  // show them in the payment message) and clear any old daily choice.
   await db.upsertConversation(senderId, {
     state: "AWAITING_PLAN",
     duration_days: matchedDuration,
@@ -692,6 +806,13 @@ async function handlePlanTextReply(senderId, convo, text) {
   return true;
 }
 
+// Days the customer typed (e.g. 15). Falls back to the plan's own duration.
+async function shownDays(senderId, plan) {
+  const convo = await db.getConversation(senderId);
+  const d = Number(convo?.daily_days);
+  return Number.isInteger(d) && d > 0 ? d : plan.duration_days;
+}
+
 async function handlePlanChosen(senderId, planId) {
   const plan = await db.getPlanById(planId);
   if (!plan) {
@@ -699,19 +820,23 @@ async function handlePlanChosen(senderId, planId) {
     return true;
   }
 
+  const days = await shownDays(senderId, plan);
+
   // No invoice and no order code yet — they are created only for the payment
-  // method the customer actually chooses.
+  // method the customer actually chooses. daily_days is kept so later
+  // messages can show the days the customer typed.
   await db.upsertConversation(senderId, {
     state: "AWAITING_PAYMENT",
     plan_id: plan.id,
     invoice_id: null,
     invoice_number: null,
-    ...CLEAR_DAILY,
+    daily_code: null,
+    daily_price_mnt: null,
   });
 
   await msg.sendButtons(
     senderId,
-    `${plan.gb} GB / ${plan.duration_days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Хэрхэн төлөх вэ?`,
+    `${plan.gb} GB / ${days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Хэрхэн төлөх вэ?`,
     [
       { title: "QPAY төлөх", payload: `PAY_QPAY|${plan.id}` },
       { title: "Дансаар шилжүүлэх", payload: `PAY_BANK|${plan.id}` },
@@ -728,9 +853,11 @@ async function handlePayQpay(senderId, planId) {
     return true;
   }
 
+  const days = await shownDays(senderId, plan);
+
   const invoice = await byl.createInvoice(
     plan.price_mnt,
-    `Beez eSIM ${DISPLAY_NAMES[plan.destination] || plan.destination} ${plan.gb}GB / ${plan.duration_days} хоног`
+    `Beez eSIM ${DISPLAY_NAMES[plan.destination] || plan.destination} ${plan.gb}GB / ${days} хоног`
   );
 
   await db.upsertConversation(senderId, {
@@ -738,12 +865,13 @@ async function handlePayQpay(senderId, planId) {
     plan_id: plan.id,
     invoice_id: String(invoice.id),
     invoice_number: invoice.number,
-    ...CLEAR_DAILY,
+    daily_code: null,
+    daily_price_mnt: null,
   });
 
   await msg.sendButton(
     senderId,
-    `${plan.gb} GB / ${plan.duration_days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Төлбөрөө төлж есимээ шууд аваарай:`,
+    `${plan.gb} GB / ${days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Төлбөрөө төлж есимээ шууд аваарай:`,
     invoice.url,
     "QPAY төлөх"
   );
