@@ -929,7 +929,7 @@ async function handlePayQpay(senderId, planId) {
     senderId,
     `${plan.gb} GB / ${days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Төлбөрөө төлж есимээ шууд аваарай:`,
     invoice.url,
-    "QPAY төлөх"
+    "Банкны апп нээх"
   );
 
   await msg.sendText(
