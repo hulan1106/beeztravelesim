@@ -891,7 +891,7 @@ async function handlePlanChosen(senderId, planId) {
 
   await msg.sendButtons(
     senderId,
-    `${plan.gb} GB / ${days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Хэрхэн төлөх вэ?`,
+    `${plan.gb} GB / ${days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Төлбөрийн хэлбэрээ сонгоно уу. Төлбөр баталгаажмагц таны чат руу еСИМ суулгах QR болон линк очих болно.`,
     [
       { title: "QPAY төлөх", payload: `PAY_QPAY|${plan.id}` },
       { title: "Дансаар шилжүүлэх", payload: `PAY_BANK|${plan.id}` },
@@ -1012,7 +1012,7 @@ async function handleDailyChosen(senderId, payload) {
     senderId,
     `${DISPLAY_NAMES[daily.destination] || daily.destination} — ${dailyLabel(daily.gb).full}\n${days} хоног = ${total.toLocaleString()}₮.\n` +
       `Өдрийн дата дууссаны дараа хурд ${daily.fupKbps} Kbps болж үргэлжилнэ. Хоног анхны холболтоос эхэлнэ.\n\n` +
-      `Хэрхэн төлөх вэ?`,
+      `Төлбөрийн хэлбэрээ сонгоно уу. Төлбөр баталгаажмагц таны чат руу еСИМ суулгах QR болон линк очих болно.`,
     [
       { title: "QPAY төлөх", payload: "PAYD_QPAY" },
       { title: "Дансаар шилжүүлэх", payload: "PAYD_BANK" },
@@ -1236,7 +1236,7 @@ async function handleTopupPlanChosen(senderId, payload) {
 
   await msg.sendButtons(
     senderId,
-    `${info.gb} GB нэмэх — ${info.priceMnt.toLocaleString()}₮. Хэрхэн төлөх вэ?`,
+    `${info.gb} GB нэмэх — ${info.priceMnt.toLocaleString()}₮. Төлбөрийн хэлбэрээ сонгоно уу. Төлбөр баталгаажмагц таны чат руу еСИМ суулгах QR болон линк очих болно.`,
     [
       { title: "QPAY төлөх", payload: `TOPUPQPAY|${packageCode}|${iccid}|${orderNo}` },
       { title: "Дансаар шилжүүлэх", payload: `TOPUPBANK|${packageCode}|${iccid}|${orderNo}` },
