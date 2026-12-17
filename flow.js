@@ -891,7 +891,7 @@ async function handlePlanChosen(senderId, planId) {
 
   await msg.sendButtons(
     senderId,
-    `${plan.gb} GB / ${days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Төлбөрийн хэлбэрээ сонгоно уу. Төлбөр баталгаажмагц таны чат руу еСИМ суулгах QR болон линк очих болно. Асуух зүйл байвал ☎️ +976 99059967 дугаарт холбогдоорой.`,
+    `${plan.gb} GB / ${days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Төлбөрийн хэлбэрээ сонгоно уу. 💳 Төлбөр баталгаажмагц таны чат руу еСИМ суулгах QR болон линк очих болно. Асуух зүйл байвал ☎️ +976 99059967 дугаарт холбогдоорой.`,
     [
       { title: "QPAY төлөх", payload: `PAY_QPAY|${plan.id}` },
       { title: "Дансаар шилжүүлэх", payload: `PAY_BANK|${plan.id}` },
@@ -963,7 +963,7 @@ async function handlePayBank(senderId, planId) {
       `IBAN: MN270004000416075929\n` +
       `Дүн: ${Number(plan.price_mnt).toLocaleString()}₮\n` +
       `Гүйлгээний утга: ${bankCode}\n\n` +
-      `Гүйлгээний утга дээр ${bankCode} кодыг заавал бичнэ үү. Шилжүүлсний дараа ГҮЙЛГЭЭ АМЖИЛТТАЙ баримтын зургийг (screenshot) энд илгээнэ үү. Төлбөр баталгаажмагц еСИМ автоматаар ирнэ.`
+      `Гүйлгээний утга дээр ${bankCode} кодыг заавал бичнэ үү. Шилжүүлсний дараа ГҮЙЛГЭЭ АМЖИЛТТАЙ баримтын зургийг (screenshot) энд илгээнэ үү. 💳 Төлбөр баталгаажмагц еСИМ автоматаар ирнэ.`
   );
   return true;
 }
@@ -1012,7 +1012,7 @@ async function handleDailyChosen(senderId, payload) {
     senderId,
     `${DISPLAY_NAMES[daily.destination] || daily.destination} — ${dailyLabel(daily.gb).full}\n${days} хоног = ${total.toLocaleString()}₮.\n` +
       `Өдрийн дата дууссаны дараа хурд ${daily.fupKbps} Kbps болж үргэлжилнэ. Хоног анхны холболтоос эхэлнэ.\n\n` +
-      `Төлбөрийн хэлбэрээ сонгоно уу. Төлбөр баталгаажмагц таны чат руу еСИМ суулгах QR болон линк очих болно. Асуух зүйл байвал ☎️ +976 99059967 дугаарт холбогдоорой.`,
+      `Төлбөрийн хэлбэрээ сонгоно уу. 💳 Төлбөр баталгаажмагц таны чат руу еСИМ суулгах QR болон линк очих болно. Асуух зүйл байвал ☎️ +976 99059967 дугаарт холбогдоорой.`,
     [
       { title: "QPAY төлөх", payload: "PAYD_QPAY" },
       { title: "Дансаар шилжүүлэх", payload: "PAYD_BANK" },
