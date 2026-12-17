@@ -167,11 +167,27 @@ function matchDestination(text) {
 }
 
 // Asks the customer which country they're travelling to.
+// Popular countries shown as quick buttons (keys must match DISPLAY_NAMES).
+const COUNTRY_BUTTONS = ["China mainland", "Japan", "South Korea", "Thailand", "Vietnam"];
+
 async function askCountry(senderId) {
-  await msg.sendText(
+  await msg.sendQuickReplies(
     senderId,
-    `Та аль улс руу явах вэ? 🌍\nУлсын нэрийг бичнэ үү (жишээ нь: Хятад, Солонгос, Япон).`
+    `Та аль улс руу явах вэ? 🌍\nДоороос сонгоно уу, эсвэл улсын нэрийг бичнэ үү.`,
+    COUNTRY_BUTTONS.map((d) => ({
+      title: DISPLAY_NAMES[d],
+      payload: `COUNTRY|${d}`,
+    }))
   );
+}
+
+// Small buttons shown under the "Хэрхэн төлөх вэ?" message (separate from the
+// QPAY / bank buttons): go back to the plan list, or restart from the beginning.
+async function sendNavButtons(senderId) {
+  await msg.sendQuickReplies(senderId, "Буцах уу?", [
+    { title: "⬅️ Буцах", payload: "BACK_TO_PLANS" },
+    { title: "🔄 Дахин эхлэх", payload: "RESTART_ESIM" },
+  ]);
 }
 
 // --- MAIN MENU (three buttons) ---
@@ -394,6 +410,16 @@ async function handleMessage(senderId, text, payload) {
     return true;
   }
 
+  // "⬅️ Буцах": show the plan list again for the same country and days.
+  if (payload === "BACK_TO_PLANS") {
+    if (convo?.destination && Number(convo.daily_days) > 0) {
+      return handleDaysReply(senderId, convo, String(convo.daily_days));
+    }
+    await db.upsertConversation(senderId, { state: "AWAITING_COUNTRY" });
+    await askCountry(senderId);
+    return true;
+  }
+
   // Greeting / menu words always bring up the buttons and clear any stuck step.
   if (isGreeting(text)) {
     await db.upsertConversation(senderId, { state: "IDLE" });
@@ -405,6 +431,25 @@ async function handleMessage(senderId, text, payload) {
   if (payload === "BUY_NEW") {
     await db.upsertConversation(senderId, { state: "AWAITING_COUNTRY" });
     await askCountry(senderId);
+    return true;
+  }
+
+  // Country quick button. Works the same as typing the country name.
+  if (payload && payload.startsWith("COUNTRY|")) {
+    const dest = payload.split("|")[1];
+    if (!DISPLAY_NAMES[dest]) {
+      await askCountry(senderId);
+      return true;
+    }
+    // Came from "хязгааргүй" without a country: continue the unlimited flow.
+    if (state === "AWAITING_COUNTRY_UNLIMITED") {
+      return startUnlimited(senderId, dest, null);
+    }
+    await db.upsertConversation(senderId, { state: "AWAITING_DAYS", destination: dest, ...CLEAR_DAILY });
+    await msg.sendText(
+      senderId,
+      `${DISPLAY_NAMES[dest]} руу хэдэн хоног явах вэ? Тоогоор бичнэ үү (жишээ нь: 7)`
+    );
     return true;
   }
 
@@ -852,6 +897,7 @@ async function handlePlanChosen(senderId, planId) {
       { title: "Дансаар шилжүүлэх", payload: `PAY_BANK|${plan.id}` },
     ]
   );
+  await sendNavButtons(senderId);
   return true;
 }
 
@@ -972,6 +1018,7 @@ async function handleDailyChosen(senderId, payload) {
       { title: "Дансаар шилжүүлэх", payload: "PAYD_BANK" },
     ]
   );
+  await sendNavButtons(senderId);
   return true;
 }
 
