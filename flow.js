@@ -507,4 +507,646 @@ async function handleMessage(senderId, text, payload) {
 
   if (USAGE_TRIGGERS.includes(t)) {
     await db.upsertConversation(senderId, { state: "AWAITING_USAGE_ORDER" });
-    await msg.sendTe
+    await msg.sendText(
+      senderId,
+      "Захиалгын дугаараа бичнэ үү (жишээ нь: B2602*********)"
+    );
+    return true;
+  }
+
+  if (state === "AWAITING_COUNTRY") {
+    await msg.sendText(
+      senderId,
+      `Уучлаарай, "${(text || "").trim()}" гэсэн улсыг олсонгүй 😕 Хот бичсэн бол улсынх нь нэрийг бичээрэй.`
+    );
+    await askCountry(senderId);
+    return true;
+  }
+
+  if (state === "AWAITING_USAGE_ORDER") {
+    return handleUsageOrderReply(senderId, text);
+  }
+
+  if (state === "AWAITING_DAYS") {
+    return handleDaysReply(senderId, convo, text);
+  }
+
+  if (state === "AWAITING_PLAN") {
+    return handlePlanTextReply(senderId, convo, text);
+  }
+
+  return false; // not part of this flow
+}
+
+// --- PLAN BUTTONS (normal plans + daily plans) ---
+// Quick-reply titles must stay under 20 characters and Messenger allows at
+// most 13 quick replies. Daily buttons look like "2GB/өдөр 44,000₮".
+const MAX_QUICK_REPLIES = 13;
+
+// Daily "unlimited" plans (2 GB/day, 5 GB/day) are ON. To switch them off without a code change,
+// set the Railway variable DAILY_ENABLED=false.
+const DAILY_ENABLED = process.env.DAILY_ENABLED !== "false";
+
+// Customer-facing names. The buttons show NO price: the total is calculated only after the
+// customer taps one. (Quick-reply titles are limited to 20 characters, so the button is short
+// and the full name is written in the message text.)
+const DAILY_LABELS = {
+  2: { full: "Хязгааргүй дата /өдөрт 2 GB/", button: "♾ Хязгааргүй 2GB" },
+  5: { full: "Хязгааргүй дата /5 GB өдөрт/", button: "♾ Хязгааргүй 5GB" },
+};
+// Which daily sizes are sold in the bot. 5 GB/day is switched off (not advertised).
+// To sell it again, change to [2, 5].
+const DAILY_OFFERED_GB = [2];
+
+function dailyLabel(gb) {
+  return DAILY_LABELS[Number(gb)] || { full: `Хязгааргүй дата /өдөрт ${gb} GB/`, button: `♾ Хязгааргүй ${gb}GB` };
+}
+
+function dailyPlansFor(destination, days) {
+  if (!DAILY_ENABLED) return [];
+  if (!days || days > esimaccess.DAILY_MAX_DAYS) return [];
+  return esimaccess.getDailyPlans(destination).filter((d) => DAILY_OFFERED_GB.includes(Number(d.gb)));
+}
+
+function buildPlanButtons(plans, destination, days) {
+  const daily = dailyPlansFor(destination, days);
+  const normal = plans
+    .slice(0, MAX_QUICK_REPLIES - daily.length)
+    .map((p) => ({
+      title: `${p.gb} GB - ${Number(p.price_mnt).toLocaleString()}₮`,
+      payload: `PLAN|${p.id}`,
+    }));
+  const dailyButtons = daily.map((d) => ({
+    title: `♾ ${d.gb}GB ₮${Number(d.perDayMnt).toLocaleString("en-US")}/өдөр`.slice(0, 20),
+    payload: `DAILY|${d.code}|${days}`,
+  }));
+  return normal.concat(dailyButtons);
+}
+
+function planPrompt(intro, destination, days) {
+  const daily = dailyPlansFor(destination, days);
+  if (!daily.length) return intro;
+  const names = daily
+    .map((d) => `• Хязгааргүй ${d.gb}GB ₮${Number(d.perDayMnt).toLocaleString("en-US")}/өдөр`)
+    .join("\n");
+  return `${intro}\n\n♾ Өдөр бүр дата шинэчлэгддэг багц:\n${names}`;
+}
+
+async function handleDaysReply(senderId, convo, text) {
+  const days = parseInt((text || "").trim(), 10);
+  if (!Number.isInteger(days) || days <= 0) {
+    await msg.sendText(senderId, "Хоногийн тоог зөвхөн тоогоор бичнэ үү, жишээ нь: 7");
+    return true;
+  }
+
+  const available = await db.getAvailableDurations(convo.destination);
+  const dailyAvailable = dailyPlansFor(convo.destination, days).length > 0;
+  if (available.length === 0 && !dailyAvailable) {
+    await msg.sendText(senderId, "Уучлаарай, энэ чиглэлд одоогоор багц алга байна.");
+    return true;
+  }
+
+  let plans = [];
+  let matchedDuration = null;
+
+  if (available.length > 0) {
+    if (days <= 2) {
+      // For short trips, query all durations and filter to 3/5/10 GB options only.
+      // This lets short-trip customers see lightweight plans even though the DB
+      // stores them under longer duration tiers (e.g. 7-day bucket).
+      const SHORT_TRIP_GB = [1, 3, 5, 10];
+      const allPlans = (
+        await Promise.all(
+          available.map((d) => db.getPlansForCountryAndDuration(convo.destination, d))
+        )
+      ).flat();
+
+      // Deduplicate by GB size — keep the cheapest plan per GB tier.
+      const byGb = new Map();
+      for (const p of allPlans) {
+        const gb = Number(p.gb);
+        if (!SHORT_TRIP_GB.includes(gb)) continue;
+        if (!byGb.has(gb) || Number(p.price_mnt) < Number(byGb.get(gb).price_mnt)) {
+          byGb.set(gb, p);
+        }
+      }
+
+      plans = SHORT_TRIP_GB.map((gb) => byGb.get(gb)).filter(Boolean);
+
+      if (plans.length === 0) {
+        // Fall back to smallest duration if none of 3/5/10 GB exist for this destination.
+        matchedDuration = available[0];
+        plans = await db.getPlansForCountryAndDuration(convo.destination, matchedDuration);
+      } else {
+        // Use the duration of the first matched plan so AWAITING_PLAN state is consistent.
+        matchedDuration = plans[0].duration_days;
+      }
+    } else {
+      // >2 days: target 30-day tier, or largest available.
+      const preferredUpsell = available.includes(30)
+        ? 30
+        : available[available.length - 1];
+      matchedDuration = preferredUpsell;
+      plans = await db.getPlansForCountryAndDuration(convo.destination, matchedDuration);
+    }
+  }
+
+  // Remember the typed days (daily plans are priced by them) and clear any old daily choice.
+  await db.upsertConversation(senderId, {
+    state: "AWAITING_PLAN",
+    duration_days: matchedDuration,
+    daily_code: null,
+    daily_days: days,
+    daily_price_mnt: null,
+  });
+  await msg.sendQuickReplies(
+    senderId,
+    planPrompt("Дата хэмжээгээ сонгоно уу:", convo.destination, days),
+    buildPlanButtons(plans, convo.destination, days)
+  );
+  return true;
+}
+
+// Customer sometimes types a number ("10") instead of tapping a quick-reply
+// button. Match it against the GB options we just showed them for their
+// destination + duration, and proceed exactly as if they'd tapped it.
+async function handlePlanTextReply(senderId, convo, text) {
+  const typedGb = parseFloat((text || "").replace(",", ".").match(/[\d.]+/)?.[0] || "");
+  const plans = convo.duration_days
+    ? await db.getPlansForCountryAndDuration(convo.destination, convo.duration_days)
+    : [];
+
+  if (!Number.isNaN(typedGb)) {
+    const match = plans.find((p) => Number(p.gb) === typedGb);
+    if (match) {
+      return handlePlanChosen(senderId, match.id);
+    }
+  }
+
+  // No match — remind them to tap a button instead of guessing silently.
+  await msg.sendQuickReplies(
+    senderId,
+    planPrompt("Уучлаарай, дээрх сонголтуудаас сонгоно уу:", convo.destination, convo.daily_days),
+    buildPlanButtons(plans, convo.destination, convo.daily_days)
+  );
+  return true;
+}
+
+async function handlePlanChosen(senderId, planId) {
+  const plan = await db.getPlanById(planId);
+  if (!plan) {
+    await msg.sendText(senderId, "Уучлаарай, энэ багц олдсонгүй. Дахин оролдоно уу.");
+    return true;
+  }
+
+  // No invoice and no order code yet — they are created only for the payment
+  // method the customer actually chooses.
+  await db.upsertConversation(senderId, {
+    state: "AWAITING_PAYMENT",
+    plan_id: plan.id,
+    invoice_id: null,
+    invoice_number: null,
+    ...CLEAR_DAILY,
+  });
+
+  await msg.sendButtons(
+    senderId,
+    `${plan.gb} GB / ${plan.duration_days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Хэрхэн төлөх вэ?`,
+    [
+      { title: "QPAY төлөх", payload: `PAY_QPAY|${plan.id}` },
+      { title: "Дансаар шилжүүлэх", payload: `PAY_BANK|${plan.id}` },
+    ]
+  );
+  return true;
+}
+
+// Customer chose QPAY: create the byl invoice now and send the payment link.
+async function handlePayQpay(senderId, planId) {
+  const plan = await db.getPlanById(planId);
+  if (!plan) {
+    await msg.sendText(senderId, "Уучлаарай, энэ багц олдсонгүй. Дахин оролдоно уу.");
+    return true;
+  }
+
+  const invoice = await byl.createInvoice(
+    plan.price_mnt,
+    `Beez eSIM ${DISPLAY_NAMES[plan.destination] || plan.destination} ${plan.gb}GB / ${plan.duration_days} хоног`
+  );
+
+  await db.upsertConversation(senderId, {
+    state: "AWAITING_PAYMENT",
+    plan_id: plan.id,
+    invoice_id: String(invoice.id),
+    invoice_number: invoice.number,
+    ...CLEAR_DAILY,
+  });
+
+  await msg.sendButton(
+    senderId,
+    `${plan.gb} GB / ${plan.duration_days} хоног — ${Number(plan.price_mnt).toLocaleString()}₮. Төлбөрөө төлж есимээ шууд аваарай:`,
+    invoice.url,
+    "QPAY төлөх"
+  );
+
+  await msg.sendText(
+    senderId,
+    `Хэрэв дээрх товч ажиллахгүй бол энэ холбоос дээр удаан дараад "Нээх Safari-аар" сонголтыг хийнэ үү:\n${invoice.url}`
+  );
+
+  // Bottom button: for customers whose QPAY did not work.
+  await msg.sendQuickReplies(senderId, "QPAY ажиллахгүй байна уу?", [
+    { title: "Дансаар шилжүүлэх", payload: `PAY_BANK|${plan.id}` },
+  ]);
+  return true;
+}
+
+// Customer chose bank transfer: give them a unique order code for the transfer note.
+async function handlePayBank(senderId, planId) {
+  const plan = await db.getPlanById(planId);
+  if (!plan) {
+    await msg.sendText(senderId, "Уучлаарай, энэ багц олдсонгүй. Дахин оролдоно уу.");
+    return true;
+  }
+
+  const bankCode = await bank.createBankOrder(senderId, plan);
+
+  await msg.sendText(
+    senderId,
+    `Дансаар шилжүүлэх:\n` +
+      `Банк: Худалдаа хөгжлийн банк\n` +
+      `Нэр: Хулан\n` +
+      `Данс: 416075929\n` +
+      `IBAN: MN270004000416075929\n` +
+      `Дүн: ${Number(plan.price_mnt).toLocaleString()}₮\n` +
+      `Гүйлгээний утга: ${bankCode}\n\n` +
+      `Гүйлгээний утга дээр ${bankCode} кодыг заавал бичнэ үү. Шилжүүлсний дараа ГҮЙЛГЭЭ АМЖИЛТТАЙ баримтын зургийг (screenshot) энд илгээнэ үү. Төлбөр баталгаажмагц еСИМ автоматаар ирнэ.`
+  );
+  return true;
+}
+
+// --- DAILY PLANS (2 GB/day, 5 GB/day) ---
+// The price is always recomputed here from the trusted DAILY_PLANS table in
+// esimaccess.js (never taken from the button text), so it cannot be tampered with.
+
+// Customer tapped a daily-plan button: payload = DAILY|<packageCode>|<days>.
+async function handleDailyChosen(senderId, payload) {
+  if (!DAILY_ENABLED) {
+    // An old button from an earlier chat was tapped.
+    await msg.sendText(senderId, "Уучлаарай, энэ багц одоогоор байхгүй байна. «дахин эхлэх» гэж бичээд өөр багц сонгоно уу.");
+    return true;
+  }
+  const [, code, daysStr] = payload.split("|");
+  const days = parseInt(daysStr, 10);
+  const daily = esimaccess.getDailyPlanByCode(code);
+
+  if (daily && !DAILY_OFFERED_GB.includes(Number(daily.gb))) {
+    // An old 5 GB button from an earlier chat.
+    await msg.sendText(senderId, "Уучлаарай, энэ багц одоогоор байхгүй байна. «дахин эхлэх» гэж бичээд өөр багц сонгоно уу.");
+    return true;
+  }
+
+  if (!daily || !Number.isInteger(days) || days < 1 || days > esimaccess.DAILY_MAX_DAYS) {
+    await msg.sendText(senderId, "Уучлаарай, энэ багц олдсонгүй. Дахин оролдоно уу.");
+    return true;
+  }
+
+  const total = esimaccess.dailyTotalMnt(daily.perDayMnt, days);
+
+  // No invoice and no bank code yet — created only for the payment method chosen.
+  await db.upsertConversation(senderId, {
+    state: "AWAITING_PAYMENT",
+    destination: daily.destination,
+    plan_id: null,
+    invoice_id: null,
+    invoice_number: null,
+    daily_code: daily.code,
+    daily_days: days,
+    daily_price_mnt: total,
+  });
+
+  await msg.sendButtons(
+    senderId,
+    `${DISPLAY_NAMES[daily.destination] || daily.destination} — ${dailyLabel(daily.gb).full}\n${days} хоног = ${total.toLocaleString()}₮.\n` +
+      `Өдрийн дата дууссаны дараа хурд ${daily.fupKbps} Kbps болж үргэлжилнэ. Хоног анхны холболтоос эхэлнэ.\n\n` +
+      `Хэрхэн төлөх вэ?`,
+    [
+      { title: "QPAY төлөх", payload: "PAYD_QPAY" },
+      { title: "Дансаар шилжүүлэх", payload: "PAYD_BANK" },
+    ]
+  );
+  return true;
+}
+
+// Reads the customer's remembered daily choice and recomputes the price.
+// Returns { daily, days, total } or null if nothing valid is remembered.
+async function getDailyOrder(senderId) {
+  if (!DAILY_ENABLED) return null;
+  const convo = await db.getConversation(senderId);
+  if (!convo?.daily_code || !convo.daily_days) return null;
+  const daily = esimaccess.getDailyPlanByCode(convo.daily_code);
+  const days = Number(convo.daily_days);
+  if (!daily || !Number.isInteger(days) || days < 1 || days > esimaccess.DAILY_MAX_DAYS) return null;
+  return { daily, days, total: esimaccess.dailyTotalMnt(daily.perDayMnt, days) };
+}
+
+async function handlePayQpayDaily(senderId) {
+  const order = await getDailyOrder(senderId);
+  if (!order) {
+    await msg.sendText(senderId, "Уучлаарай, багц олдсонгүй. «дахин эхлэх» гэж бичээд дахин оролдоно уу.");
+    return true;
+  }
+  const { daily, days, total } = order;
+
+  const invoice = await byl.createInvoice(
+    total,
+    `Beez eSIM ${DISPLAY_NAMES[daily.destination] || daily.destination} ${daily.gb}GB/өдөр x ${days} хоног`
+  );
+
+  await db.upsertConversation(senderId, {
+    state: "AWAITING_PAYMENT",
+    destination: daily.destination,
+    plan_id: null,
+    invoice_id: String(invoice.id),
+    invoice_number: invoice.number,
+    daily_code: daily.code,
+    daily_days: days,
+    daily_price_mnt: total,
+  });
+
+  await msg.sendButton(
+    senderId,
+    `${daily.gb} GB/өдөр × ${days} хоног — ${total.toLocaleString()}₮. Төлбөрөө төлж есимээ шууд аваарай:`,
+    invoice.url,
+    "QPAY төлөх"
+  );
+
+  await msg.sendText(
+    senderId,
+    `Хэрэв дээрх товч ажиллахгүй бол энэ холбоос дээр удаан дараад "Нээх Safari-аар" сонголтыг хийнэ үү:\n${invoice.url}`
+  );
+
+  // Bottom button: for customers whose QPAY did not work.
+  await msg.sendQuickReplies(senderId, "QPAY ажиллахгүй байна уу?", [
+    { title: "Дансаар шилжүүлэх", payload: "PAYD_BANK" },
+  ]);
+  return true;
+}
+
+async function handlePayBankDaily(senderId) {
+  const order = await getDailyOrder(senderId);
+  if (!order) {
+    await msg.sendText(senderId, "Уучлаарай, багц олдсонгүй. «дахин эхлэх» гэж бичээд дахин оролдоно уу.");
+    return true;
+  }
+  const { daily, days, total } = order;
+
+  const bankCode = await bank.createBankDailyOrder(senderId, {
+    amountMnt: total,
+    code: daily.code,
+    days,
+    gb: daily.gb,
+    destination: daily.destination,
+  });
+
+  await msg.sendText(
+    senderId,
+    `Дансаар шилжүүлэх (${daily.gb} GB/өдөр × ${days} хоног):\n` +
+      `Банк: Худалдаа хөгжлийн банк\n` +
+      `Нэр: Хулан\n` +
+      `Данс: 416075929\n` +
+      `IBAN: MN270004000416075929\n` +
+      `Дүн: ${total.toLocaleString()}₮\n` +
+      `Гүйлгээний утга: ${bankCode}\n\n` +
+      `Гүйлгээний утга дээр ${bankCode} кодыг заавал бичнэ үү. Шилжүүлсний дараа ГҮЙЛГЭЭ АМЖИЛТТАЙ баримтын зургийг (screenshot) энд илгээнэ үү. Төлбөр баталгаажмагц еСИМ автоматаар ирнэ.`
+  );
+  return true;
+}
+
+// --- USAGE CHECK + TOP-UP FLOW ---
+
+async function handleUsageOrderReply(senderId, text) {
+  const orderNo = (text || "").replace(/\s+/g, "").toUpperCase();
+  if (!/^[A-Z]\d{8,}$/.test(orderNo)) {
+    await sendMainMenu(
+      senderId,
+      "Захиалгын дугаар таарсангүй 😕 Дугаараа дахин бичнэ үү (жишээ нь: B26020700440027), эсвэл доороос сонгоно уу:"
+    );
+    return true;
+  }
+
+  const esim = await esimaccess.queryEsimByOrderNo(orderNo);
+  if (!esim) {
+    await msg.sendText(
+      senderId,
+      "Олдсонгүй 😕 Захиалгын дугаараа шалгаад дахин илгээнэ үү, эсвэл түр хүлээгээд дахин оролдоно уу."
+    );
+    return true;
+  }
+
+  const iccid = esim.iccid || "";
+  const expiredTime = esim.expiredTime || "—";
+  const totalVolume = Number(esim.totalVolume || 0);
+  const usedVolume = Number(esim.orderUsage || 0);
+  const remaining = Math.max(0, totalVolume - usedVolume);
+
+  const usageText = totalVolume
+    ? `${esimaccess.formatBytes(usedVolume)} хэрэглэсэн / ${esimaccess.formatBytes(totalVolume)} нийт`
+    : "—";
+  const remainText = totalVolume ? esimaccess.formatBytes(remaining) : "—";
+
+  await db.upsertConversation(senderId, {
+    state: "AWAITING_TOPUP_CHOICE",
+    order_no: orderNo,
+    iccid,
+  });
+
+  await msg.sendText(
+    senderId,
+    `📶 Захиалга: ${orderNo}
+Дуусах хугацаа: ${expiredTime}
+Хэрэглээ: ${usageText}
+Үлдэгдэл: ${remainText}`
+  );
+
+  await msg.sendQuickReplies(senderId, "Дата нэмэх үү?", [
+    { title: "Тийм", payload: "TOPUP_YES" },
+    { title: "Үгүй", payload: "TOPUP_NO" },
+  ]);
+  return true;
+}
+
+async function handleTopupYes(senderId, convo) {
+  if (!convo?.iccid) {
+    await msg.sendText(senderId, "Уучлаарай, захиалгын мэдээлэл дутуу байна. Захиалгын дугаараа дахин илгээнэ үү.");
+    return true;
+  }
+
+  let packages;
+  try {
+    packages = await esimaccess.listTopupPackages(convo.iccid);
+  } catch (err) {
+    console.error("listTopupPackages error:", err.message);
+    await msg.sendText(senderId, "Уучлаарай, дата нэмэх сонголт татахад алдаа гарлаа. Дахин оролдоно уу.");
+    return true;
+  }
+
+  if (!packages.length) {
+    await msg.sendText(
+      senderId,
+      "Уучлаарай, энэ eSIM-д одоогоор дата нэмэх боломжгүй байна. Манай тусламжийн багтай холбогдоно уу."
+    );
+    return true;
+  }
+
+  // Messenger allows at most 13 quick replies and titles of up to 20 characters, and rejects the
+  // whole message otherwise. So: drop packages without a usable size/price, sort smallest first,
+  // remove duplicates and keep at most 13.
+  const seen = new Set();
+  const options = packages
+    .map((p) => {
+      const gbNum = Number(p.volume) / 1073741824;
+      const priceMnt = esimaccess.topupPriceToMnt(Number(p.price));
+      return { p, gbNum, priceMnt };
+    })
+    .filter((o) => o.p.packageCode && Number.isFinite(o.gbNum) && o.gbNum > 0 && Number.isFinite(o.priceMnt) && o.priceMnt > 0)
+    .sort((a, b) => a.gbNum - b.gbNum || a.priceMnt - b.priceMnt)
+    .filter((o) => {
+      const key = `${o.gbNum.toFixed(1)}|${o.priceMnt}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 13);
+
+  if (!options.length) {
+    await msg.sendText(
+      senderId,
+      "Уучлаарай, энэ eSIM-д одоогоор дата нэмэх боломжгүй байна. Манай тусламжийн багтай холбогдоно уу."
+    );
+    return true;
+  }
+
+  await db.upsertConversation(senderId, { state: "AWAITING_TOPUP_PLAN" });
+
+  await msg.sendQuickReplies(
+    senderId,
+    "Нэмэх багцаа сонгоно уу:",
+    options.map((o) => {
+      const gb = o.gbNum >= 1 ? o.gbNum.toFixed(o.gbNum % 1 ? 1 : 0) : o.gbNum.toFixed(2);
+      return {
+        title: `${gb} GB - ${o.priceMnt.toLocaleString()}₮`.slice(0, 20),
+        payload: `TOPUPPLAN|${o.p.packageCode}|${convo.iccid}|${convo.order_no}`,
+      };
+    })
+  );
+  return true;
+}
+
+// Looks up the live price of a top-up package. Returns { gb, priceMnt } or null
+// (after telling the customer something went wrong).
+async function lookupTopupPackage(senderId, iccid, packageCode) {
+  let packages;
+  try {
+    packages = await esimaccess.listTopupPackages(iccid);
+  } catch (err) {
+    console.error("listTopupPackages error:", err.message);
+    await msg.sendText(senderId, "Уучлаарай, алдаа гарлаа. Дахин оролдоно уу.");
+    return null;
+  }
+
+  const pkg = packages.find((p) => p.packageCode === packageCode);
+  if (!pkg) {
+    await msg.sendText(senderId, "Уучлаарай, энэ багц олдсонгүй. Дахин оролдоно уу.");
+    return null;
+  }
+
+  return {
+    gb: (Number(pkg.volume) / 1073741824).toFixed(0),
+    priceMnt: esimaccess.topupPriceToMnt(Number(pkg.price)),
+  };
+}
+
+// Customer picked a top-up package: ask how they want to pay.
+// Nothing is created yet — the invoice / bank order is made for the chosen method only.
+async function handleTopupPlanChosen(senderId, payload) {
+  const [, packageCode, iccid, orderNo] = payload.split("|");
+
+  const info = await lookupTopupPackage(senderId, iccid, packageCode);
+  if (!info) return true;
+
+  await db.upsertConversation(senderId, { state: "IDLE" });
+
+  await msg.sendButtons(
+    senderId,
+    `${info.gb} GB нэмэх — ${info.priceMnt.toLocaleString()}₮. Хэрхэн төлөх вэ?`,
+    [
+      { title: "QPAY төлөх", payload: `TOPUPQPAY|${packageCode}|${iccid}|${orderNo}` },
+      { title: "Дансаар шилжүүлэх", payload: `TOPUPBANK|${packageCode}|${iccid}|${orderNo}` },
+    ]
+  );
+  return true;
+}
+
+// Top-up paid with QPAY: create the byl invoice now.
+async function handleTopupQpay(senderId, payload) {
+  const [, packageCode, iccid, orderNo] = payload.split("|");
+
+  const info = await lookupTopupPackage(senderId, iccid, packageCode);
+  if (!info) return true;
+
+  const invoice = await byl.createInvoice(
+    info.priceMnt,
+    `Beez eSIM Topup ${info.gb}GB - Order ${orderNo}`
+  );
+
+  await db.createTopupOrder(senderId, invoice.id, invoice.number, iccid, orderNo, packageCode, info.gb);
+
+  await msg.sendButton(
+    senderId,
+    `${info.gb} GB нэмэх — ${info.priceMnt.toLocaleString()}₮. Төлбөрөө төлж дараа нь автоматаар нэмэгдэнэ:`,
+    invoice.url,
+    "QPAY төлөх"
+  );
+
+  await msg.sendText(
+    senderId,
+    `Хэрэв дээрх товч ажиллахгүй бол энэ холбоос дээр удаан дараад "Нээх Safari-аар" сонголтыг хийнэ үү:\n${invoice.url}`
+  );
+
+  // Bottom button: for customers whose QPAY did not work.
+  await msg.sendQuickReplies(senderId, "QPAY ажиллахгүй байна уу?", [
+    { title: "Дансаар шилжүүлэх", payload: `TOPUPBANK|${packageCode}|${iccid}|${orderNo}` },
+  ]);
+  return true;
+}
+
+// Top-up paid by bank transfer: give the customer a unique order code for the note.
+async function handleTopupBank(senderId, payload) {
+  const [, packageCode, iccid, orderNo] = payload.split("|");
+
+  const info = await lookupTopupPackage(senderId, iccid, packageCode);
+  if (!info) return true;
+
+  const bankCode = await bank.createBankTopupOrder(senderId, {
+    amountMnt: info.priceMnt,
+    iccid,
+    orderNo,
+    packageCode,
+    gb: info.gb,
+  });
+
+  await msg.sendText(
+    senderId,
+    `Дансаар шилжүүлэх (${info.gb} GB дата нэмэх):\n` +
+      `Банк: Худалдаа хөгжлийн банк\n` +
+      `Нэр: Хулан\n` +
+      `Данс: 416075929\n` +
+      `IBAN: MN270004000416075929\n` +
+      `Дүн: ${info.priceMnt.toLocaleString()}₮\n` +
+      `Гүйлгээний утга: ${bankCode}\n\n` +
+      `Гүйлгээний утга дээр ${bankCode} кодыг заавал бичнэ үү. Шилжүүлсний дараа гүйлгээний баримтын зургийг (screenshot) энд илгээнэ үү. Төлбөр баталгаажмагц дата автоматаар нэмэгдэнэ.`
+  );
+  return true;
+}
+
+module.exports = { handleMessage, matchDestination, sendMainMenu, DISPLAY_NAMES };
